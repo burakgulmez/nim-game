@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nim</title>
+<style>
+  :root {
+    --bg: #f6f1e7; --fg: #2b2118; --muted: #6f6355; --card: #fffaf1; --line: #d8ccb8;
+    --light: #f0d9b5; --dark: #b58863; --accent: #2f6f4f; --bad: #c62828; --bad-soft: rgba(198,40,40,.16);
+    --good-soft: rgba(47,111,79,.18); --hi: #e0a526;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #1b1714; --fg: #efe6d8; --muted: #a8998a; --card: #25201b; --line: #3d342c;
+      --light: #c9b18f; --dark: #8a6646; --accent: #6cc59a; --bad: #ff5a5a; --bad-soft: rgba(255,90,90,.2);
+      --good-soft: rgba(108,197,154,.2); --hi: #f2c14e; }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { margin: 0 0 4px; font-size: 1.8rem; }
+  .sub { color: var(--muted); margin: 0 0 20px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  label { font-weight: 600; }
+  select, button, input[type=number] { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--bg); color: var(--fg); cursor: pointer; }
+  button.primary { background: var(--accent); color: #fff; border-color: transparent; }
+  button:disabled { opacity: .45; cursor: default; }
+  .stats { display: flex; justify-content: space-between; gap: 10px; margin: 0 0 10px; font-weight: 600; flex-wrap: wrap; }
+  .actions { margin-top: 14px; }
+  #msg { margin-top: 14px; padding: 12px 14px; border-radius: 10px; min-height: 48px; border: 1px solid var(--line);
+    background: var(--card); }
+  #msg.bad { border-color: var(--bad); }
+  #msg.win { border-color: var(--accent); color: var(--accent); font-weight: 700; }
+  .help { color: var(--muted); font-size: .9rem; margin-top: 18px; }
+  .square { position: relative; width: 100%; aspect-ratio: 1; }
+  #heaps { display: flex; flex-direction: column; gap: 10px; }
+  .heap { display: flex; align-items: center; gap: 6px; min-height: 54px; padding: 6px 10px; border-radius: 10px; background: var(--card); border: 1px solid var(--line); }
+  .heap b { width: 70px; color: var(--muted); font-size: .9rem; }
+  .stick { width: 14px; height: 44px; border-radius: 7px; background: var(--dark); cursor: pointer; transition: transform .1s, opacity .2s; }
+  .stick.pre { background: var(--bad); transform: translateY(-4px); }
+  .stick.gone { opacity: .15; }
+  .heap.cpu .stick.gone { background: var(--hi); opacity: .5; }
+  .math { font-family: ui-monospace, Menlo, monospace; margin-top: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; overflow-x: auto; }
+  .math table { border-collapse: collapse; }
+  .math td { padding: 2px 10px 2px 0; }
+  .math tr.sum td { border-top: 1px solid var(--fg); font-weight: 700; }
+</style>
+</head>
+<body>
+<main>
+  <h1>🥢 Nim</h1>
+  <p class="sub">Take turns removing sticks from one row. Whoever takes the <b>last</b> stick wins. Can you beat the computer?</p>
+  <div class="card row">
+    <label for="first">Who starts?</label>
+    <select id="first"><option value="you">You</option><option value="cpu">Computer</option></select>
+    <label for="rows">Rows:</label>
+    <select id="rows"><option>3</option><option selected>4</option><option>5</option></select>
+    <button class="primary" id="new">New game</button>
+  </div>
+  <div style="height:16px"></div>
+  <div class="stats"><span id="turn"></span><span id="status"></span></div>
+  <div id="heaps"></div>
+  <div id="msg"></div>
+  <div class="actions row">
+    <label class="row" style="font-weight:400"><input type="checkbox" id="showMath"> Show the math (nim-sum)</label>
+  </div>
+  <div class="math" id="math" hidden></div>
+  <p class="help">Click a stick to remove it and every stick to its right in the same row.
+    <b>The secret:</b> write each row size in binary and XOR them together (the <i>nim-sum</i>). If the nim-sum is 0 when it is your turn,
+    every move you make hands your opponent a winning position. The computer always moves so that the nim-sum becomes 0 — so to win,
+    you must do the same.</p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let heaps = [], start = [], yourTurn = true, over = false, lastCpu = null, busy = false;
+const xor = a => a.reduce((x, y) => x ^ y, 0);
+const bin = (v, w) => v.toString(2).padStart(w, "0");
+
+function bestMove(h) { // returns [row, newSize]
+  const s = xor(h);
+  if (s) for (let i = 0; i < h.length; i++) { const t = h[i] ^ s; if (t < h[i]) return [i, t]; }
+  const i = h.findIndex(v => v > 0); return [i, h[i] - 1]; // losing position: take one stick and hope
+}
+
+function render() {
+  const box = $("heaps"); box.innerHTML = "";
+  start.forEach((size, i) => {
+    const row = document.createElement("div"); row.className = "heap" + (lastCpu && lastCpu[0] === i ? " cpu" : "");
+    row.innerHTML = `<b>Row ${i + 1}: ${heaps[i]}</b>`;
+    for (let k = 0; k < size; k++) {
+      const s = document.createElement("div");
+      s.className = "stick" + (k >= heaps[i] ? " gone" : "");
+      if (k < heaps[i] && yourTurn && !over && !busy) {
+        const mark = on => row.querySelectorAll(".stick").forEach((x, j) => x.classList.toggle("pre", on && j >= k && j < heaps[i]));
+        s.onmouseenter = () => mark(true); s.onmouseleave = () => mark(false);
+        s.onclick = () => take(i, k);
+      }
+      row.appendChild(s);
+    }
+    box.appendChild(row);
+  });
+  $("turn").textContent = over ? "Game over" : yourTurn ? "Your turn" : "Computer is thinking…";
+  const w = Math.max(...start).toString(2).length, s = xor(heaps);
+  $("math").innerHTML = `<table>${heaps.map((v, i) => `<tr><td>Row ${i + 1}</td><td>${v}</td><td>${bin(v, w)}</td></tr>`).join("")}
+    <tr class="sum"><td>Nim-sum</td><td>${s}</td><td>${bin(s, w)}</td></tr></table>
+    <div style="margin-top:6px">${s === 0 ? "Nim-sum is 0: the player to move is in a <b>losing</b> position (against perfect play)."
+      : "Nim-sum is not 0: the player to move can <b>win</b> by making it 0."}</div>`;
+}
+
+function say(html, cls = "") { $("msg").className = cls; $("msg").innerHTML = html; }
+
+function take(i, k) {
+  const before = heaps.slice(), wasWinning = xor(before) !== 0;
+  heaps[i] = k; lastCpu = null; yourTurn = false;
+  if (!heaps.some(Boolean)) { over = true; $("status").textContent = "🏆 You win"; render(); say("You took the last stick — you win! 🎉", "win"); return; }
+  let note = `You took ${before[i] - k} from row ${i + 1}.`;
+  if (wasWinning && xor(heaps) !== 0) {
+    const [r, t] = bestMove(before);
+    note += ` <strong>Mistake:</strong> the nim-sum is now ${xor(heaps)}, not 0. Taking ${before[r] - t} from row ${r + 1} would have left nim-sum 0 and a winning position.`;
+  } else if (wasWinning) note += " Good move — nim-sum is now 0.";
+  say(note, wasWinning && xor(heaps) !== 0 ? "bad" : "");
+  render(); busy = true; setTimeout(() => cpu(note), 700);
+}
+
+function cpu(prevNote = "") {
+  busy = false;
+  const [i, t] = bestMove(heaps), n = heaps[i] - t; heaps[i] = t; lastCpu = [i]; yourTurn = true;
+  const line = `Computer took ${n} from row ${i + 1} (yellow).`;
+  if (!heaps.some(Boolean)) { over = true; $("status").textContent = "❌ You lose"; render();
+    say(`${prevNote ? prevNote + "<br>" : ""}${line} It took the last stick and wins. Turn on “Show the math” to learn its strategy.`, "bad"); return; }
+  render();
+  say(`${prevNote ? prevNote + "<br>" : ""}${line} ` + (xor(heaps) === 0 ? "The nim-sum is 0 for you — a hard spot. Keep going and wait for a mistake… (the computer does not make them)."
+    : "The nim-sum is not 0 — you can win from here!"), "");
+}
+
+function newGame() {
+  const rows = +$("rows").value;
+  do start = Array.from({ length: rows }, () => 1 + Math.floor(Math.random() * 7)); while (xor(start) === 0 && $("first").value === "you");
+  heaps = start.slice(); over = false; lastCpu = null; $("status").textContent = "";
+  yourTurn = $("first").value === "you"; render();
+  if (yourTurn) say("Your move. Click a stick to take it and everything to its right.");
+  else { say("The computer moves first…"); busy = true; render(); setTimeout(cpu, 700); }
+}
+$("new").onclick = newGame;
+$("showMath").onchange = e => $("math").hidden = !e.target.checked;
+newGame();
+</script>
+</body>
+</html>
